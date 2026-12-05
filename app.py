@@ -3,286 +3,314 @@ import streamlit as st
 import requests
 import pandas as pd
 import plotly.express as px
+from urllib.parse import quote
 
-from datetime import datetime
+# ==========================================
+# 1. CONFIGURAÇÃO DA PÁGINA
+# ==========================================
 
-# CONFIGURAÇÃO DA PÁGINA
 st.set_page_config(
-    page_title="ClimaNow",
-    page_icon="🌤️",
+    page_title="Nomes do Brasil",
+    page_icon="🇧🇷",
     layout="wide"
 )
 
-# ESTILO VISUAL
-st.markdown("""
-<style>
-
-.stApp {
-    background: linear-gradient(135deg, #101c36, #1c3558);
-    color: white;
-}
-
-h1, h2, h3, p, label {
-    color: white !important;
-}
-
-.card {
-    background-color: #263f63;
-    padding: 25px;
-    border-radius: 15px;
-    text-align: center;
-    border: 1px solid #456080;
-}
-
-.card h2 {
-    font-size: 18px;
-    color: #b9d5f5 !important;
-}
-
-.card h1 {
-    font-size: 35px;
-}
-
-.dia {
-    background-color: #263f63;
-    padding: 18px;
-    border-radius: 12px;
-    text-align: center;
-    border: 1px solid #456080;
-    margin-bottom: 10px;
-}
-
-</style>
-""", unsafe_allow_html=True)
+URL_NOMES = "https://servicodados.ibge.gov.br/api/v2/censos/nomes"
+URL_ESTADOS = "https://servicodados.ibge.gov.br/api/v1/localidades/estados"
 
 
-# HISTÓRICO DE PESQUISAS
-if "historico" not in st.session_state:
-    st.session_state.historico = []
+# ==========================================
+# 2. CONEXÃO COM A API DO IBGE
+# ==========================================
+
+@st.cache_data(ttl=3600)
+def fazer_requisicao(url, parametros=None):
+
+    resposta = requests.get(
+        url,
+        params=parametros,
+        timeout=20
+    )
+
+    resposta.raise_for_status()
+
+    return resposta.json()
 
 
-# CABEÇALHO
-st.title("🌤️ ClimaNow")
-st.write("Seu aplicativo de previsão do tempo.")
+# ==========================================
+# 3. CONSULTAR FREQUÊNCIA DO NOME
+# ==========================================
+
+@st.cache_data(ttl=3600)
+def consultar_nome(nome):
+
+    nome_formatado = quote(nome.strip(), safe="")
+
+    url = f"{URL_NOMES}/{nome_formatado}"
+
+    dados = fazer_requisicao(url)
+
+    if not isinstance(dados, list) or len(dados) == 0:
+        return []
+
+    return dados[0].get("res", [])
+
+
+# ==========================================
+# 4. CONSULTAR DISTRIBUIÇÃO POR ESTADO
+# ==========================================
+
+@st.cache_data(ttl=3600)
+def consultar_nome_por_estado(nome):
+
+    nome_formatado = quote(nome.strip(), safe="")
+
+    url = f"{URL_NOMES}/{nome_formatado}"
+
+    dados = fazer_requisicao(
+        url,
+        parametros={"groupBy": "uf"}
+    )
+
+    return dados
+
+
+# ==========================================
+# 5. CONSULTAR NOMES DOS ESTADOS
+# ==========================================
+
+@st.cache_data(ttl=86400)
+def consultar_estados():
+
+    dados = fazer_requisicao(URL_ESTADOS)
+
+    return {
+        str(estado["id"]): estado["nome"]
+        for estado in dados
+    }
+
+
+# ==========================================
+# 6. ORGANIZAR DADOS POR DÉCADA
+# ==========================================
+
+def organizar_decadas(dados):
+
+    if not dados:
+        return pd.DataFrame()
+
+    df = pd.DataFrame(dados)
+
+    df["frequencia"] = pd.to_numeric(
+        df["frequencia"],
+        errors="coerce"
+    )
+
+    df = df.dropna(subset=["frequencia"])
+
+    return df
+
+
+# ==========================================
+# 7. ORGANIZAR DADOS POR ESTADO
+# ==========================================
+
+def organizar_estados(dados):
+
+    if not dados:
+        return pd.DataFrame()
+
+    nomes_estados = consultar_estados()
+
+    resultados = []
+
+    # Cada item representa um estado.
+    for item in dados:
+
+        codigo = str(item.get("localidade", ""))
+
+        if not codigo or codigo == "BR":
+            continue
+
+        # Soma a frequência de todas as décadas daquele estado.
+        periodos = item.get("res", [])
+
+        total = sum(
+            int(periodo.get("frequencia", 0))
+            for periodo in periodos
+        )
+
+        nome_estado = nomes_estados.get(codigo)
+
+        if nome_estado is not None:
+
+            resultados.append({
+                "Estado": nome_estado,
+                "Frequência": total
+            })
+
+    df = pd.DataFrame(resultados)
+
+    if not df.empty:
+
+        df = df.sort_values(
+            by="Frequência",
+            ascending=False
+        )
+
+    return df
+
+
+# ==========================================
+# 8. COMPARAR DOIS NOMES
+# ==========================================
+
+def comparar_nomes(nome1, nome2):
+
+    dados1 = consultar_nome(nome1)
+    dados2 = consultar_nome(nome2)
+
+    df1 = organizar_decadas(dados1)
+    df2 = organizar_decadas(dados2)
+
+    if df1.empty or df2.empty:
+        return pd.DataFrame()
+
+    total1 = int(df1["frequencia"].sum())
+    total2 = int(df2["frequencia"].sum())
+
+    return pd.DataFrame({
+        "Nome": [
+            nome1.title(),
+            nome2.title()
+        ],
+        "Frequência": [
+            total1,
+            total2
+        ]
+    })
+
+
+# ==========================================
+# 9. TÍTULO E APRESENTAÇÃO
+# ==========================================
+
+st.title("🇧🇷 Nomes do Brasil")
+
+st.subheader(
+    "Descubra a popularidade dos nomes brasileiros"
+)
+
+st.write(
+    "Pesquise nomes, consulte sua frequência histórica "
+    "e descubra como eles estão distribuídos pelo Brasil."
+)
+
+st.caption(
+    "Fonte: Instituto Brasileiro de Geografia e Estatística (IBGE). "
+    "Dados baseados no Censo Demográfico de 2010."
+)
+
 st.divider()
 
 
-# API KEY
-API_KEY = st.secrets["OPENWEATHER_API_KEY"]
+# ==========================================
+# 10. ABAS DO APLICATIVO
+# ==========================================
+
+aba1, aba2 = st.tabs([
+    "🔎 Pesquisar nome",
+    "⚖️ Comparar nomes"
+])
 
 
-# CAMPO DE PESQUISA
-cidade = st.text_input(
-    "📍 Digite sua cidade",
-    placeholder="Exemplo: Belo Horizonte"
-)
+# ==========================================
+# 11. ABA DE PESQUISA INDIVIDUAL
+# ==========================================
 
+with aba1:
 
-# SELECIONAR CIDADE DO HISTÓRICO
-if st.session_state.historico:
+    st.header("Pesquisa de nomes")
 
-    st.subheader("🕘 Histórico de pesquisas")
-
-    cidade_historico = st.selectbox(
-        "Escolha uma cidade pesquisada anteriormente:",
-        ["Selecione uma cidade"] + st.session_state.historico
+    nome = st.text_input(
+        "Digite o nome desejado:",
+        placeholder="Exemplo: Maria",
+        key="nome_individual"
     )
 
-    if cidade_historico != "Selecione uma cidade":
+    pesquisar = st.button(
+        "Pesquisar nome",
+        type="primary",
+        key="pesquisar_individual"
+    )
 
-        if st.button("Pesquisar cidade do histórico"):
-            st.session_state.cidade_selecionada = cidade_historico
-            st.rerun()
+    if pesquisar:
 
+        if not nome.strip():
 
-# BOTÃO DE CONSULTA
-consultar = st.button("Consultar previsão")
+            st.warning("Digite um nome para pesquisar.")
 
-# RECUPERAR CIDADE DO HISTÓRICO
-if "cidade_selecionada" in st.session_state:
+        else:
 
-    cidade = st.session_state.cidade_selecionada
-    del st.session_state.cidade_selecionada
-    consultar = True
+            try:
 
+                with st.spinner("Consultando o IBGE..."):
 
-if consultar:
+                    dados = consultar_nome(nome)
 
-    if cidade:
+                df = organizar_decadas(dados)
 
-        parametros = {
-            "q": cidade,
-            "appid": API_KEY,
-            "units": "metric",
-            "lang": "pt_br"
-        }
+                if df.empty:
 
-        try:
-
-            # CONSULTAR CLIMA ATUAL
-            url = "https://api.openweathermap.org/data/2.5/weather"
-
-            resposta = requests.get(
-                url,
-                params=parametros,
-                timeout=15
-            )
-
-            if resposta.status_code == 200:
-
-                dados = resposta.json()
-
-                # SALVAR NO HISTÓRICO
-                cidade_encontrada = dados["name"]
-
-                historico = st.session_state.historico
-
-                if cidade_encontrada in historico:
-                    historico.remove(cidade_encontrada)
-
-                historico.insert(0, cidade_encontrada)
-
-                st.session_state.historico = historico[:10]
-
-                # INFORMAÇÕES ATUAIS
-                temperatura = dados["main"]["temp"]
-                sensacao = dados["main"]["feels_like"]
-                umidade = dados["main"]["humidity"]
-                descricao = dados["weather"][0]["description"]
-                vento = dados["wind"]["speed"]
-                pais = dados["sys"]["country"]
-
-                st.success(
-                    f"Clima encontrado para {cidade_encontrada}, {pais}!"
-                )
-
-                st.subheader("🌡️ Condições atuais")
-
-                col1, col2, col3 = st.columns(3)
-
-                with col1:
-                    st.markdown(f"""
-                    <div class="card">
-                        <h2>Temperatura</h2>
-                        <h1>{temperatura:.1f}°C</h1>
-                    </div>
-                    """, unsafe_allow_html=True)
-
-                with col2:
-                    st.markdown(f"""
-                    <div class="card">
-                        <h2>Sensação térmica</h2>
-                        <h1>{sensacao:.1f}°C</h1>
-                    </div>
-                    """, unsafe_allow_html=True)
-
-                with col3:
-                    st.markdown(f"""
-                    <div class="card">
-                        <h2>Umidade</h2>
-                        <h1>{umidade}%</h1>
-                    </div>
-                    """, unsafe_allow_html=True)
-
-                st.write("")
-
-                col4, col5 = st.columns(2)
-
-                with col4:
-                    st.info(
-                        f"🌥️ Condição: {descricao.capitalize()}"
+                    st.warning(
+                        "O IBGE não encontrou registros para esse nome."
                     )
 
-                with col5:
-                    st.info(
-                        f"💨 Velocidade do vento: {vento} m/s"
+                else:
+
+                    total = int(df["frequencia"].sum())
+
+                    st.success(
+                        f"Resultados encontrados para {nome.title()}!"
                     )
 
+                    # Indicadores
+                    col1, col2 = st.columns(2)
 
-                # PREVISÃO DOS PRÓXIMOS CINCO DIAS
-                st.divider()
+                    with col1:
 
-                st.subheader("📅 Previsão para os próximos 5 dias")
-
-                url_previsao = (
-                    "https://api.openweathermap.org/data/2.5/forecast"
-                )
-
-                resposta_previsao = requests.get(
-                    url_previsao,
-                    params=parametros,
-                    timeout=15
-                )
-
-                if resposta_previsao.status_code == 200:
-
-                    previsao = resposta_previsao.json()
-
-                    registros = []
-
-                    for item in previsao["list"]:
-
-                        data = datetime.strptime(
-                            item["dt_txt"],
-                            "%Y-%m-%d %H:%M:%S"
+                        st.metric(
+                            "Frequência acumulada",
+                            f"{total:,}".replace(",", ".")
                         )
 
-                        registros.append({
-                            "Data": data,
-                            "Temperatura": item["main"]["temp"],
-                            "Minima": item["main"]["temp_min"],
-                            "Maxima": item["main"]["temp_max"],
-                            "Umidade": item["main"]["humidity"]
-                        })
+                    with col2:
 
-                    df = pd.DataFrame(registros)
+                        st.metric(
+                            "Períodos encontrados",
+                            len(df)
+                        )
 
-                    df["Dia"] = df["Data"].dt.date
-
-                    resumo = df.groupby("Dia").agg(
-                        Minima=("Minima", "min"),
-                        Maxima=("Maxima", "max"),
-                        Temperatura=("Temperatura", "mean"),
-                        Umidade=("Umidade", "mean")
-                    ).reset_index()
-
-                    for _, dia in resumo.head(5).iterrows():
-
-                        data_formatada = dia["Dia"].strftime("%d/%m/%Y")
-
-                        st.markdown(f"""
-                        <div class="dia">
-                            <h3>📅 {data_formatada}</h3>
-                            <h2>{dia['Minima']:.1f}°C - {dia['Maxima']:.1f}°C</h2>
-                            <p>🌡️ Temperatura média: {dia['Temperatura']:.1f}°C</p>
-                            <p>💧 Umidade média: {dia['Umidade']:.0f}%</p>
-                        </div>
-                        """, unsafe_allow_html=True)
-
-
-                    # GRÁFICO
-                    st.divider()
-
-                    st.subheader("📊 Gráfico de temperatura")
-
-                    grafico = px.line(
-                        resumo.head(5),
-                        x="Dia",
-                        y=["Minima", "Temperatura", "Maxima"],
-                        markers=True,
-                        template="plotly_dark",
-                        title="Temperaturas previstas para os próximos dias",
-                        labels={
-                            "value": "Temperatura (°C)",
-                            "variable": "Medição",
-                            "Dia": "Data"
-                        }
+                    st.caption(
+                        "A frequência acumulada corresponde à soma "
+                        "das frequências dos períodos retornados pelo IBGE."
                     )
 
-                    grafico.update_layout(
-                        paper_bgcolor="#1c3558",
-                        plot_bgcolor="#1c3558",
-                        font_color="white"
+                    st.divider()
+
+                    # Gráfico por década
+                    st.subheader("📊 Popularidade por década")
+
+                    grafico = px.bar(
+                        df,
+                        x="periodo",
+                        y="frequencia",
+                        title=f"Popularidade do nome {nome.title()}",
+                        labels={
+                            "periodo": "Década",
+                            "frequencia": "Quantidade de registros"
+                        },
+                        text_auto=True
                     )
 
                     st.plotly_chart(
@@ -290,54 +318,211 @@ if consultar:
                         use_container_width=True
                     )
 
-                else:
+                    st.divider()
 
-                    st.error("Erro ao consultar a previsão!")
+                    # Distribuição geográfica
+                    st.subheader("🗺️ Distribuição por estado")
 
-                    st.write(
-                        resposta_previsao.json().get(
-                            "message",
-                            "Erro desconhecido"
+                    try:
+
+                        with st.spinner(
+                            "Consultando distribuição geográfica..."
+                        ):
+
+                            dados_geo = consultar_nome_por_estado(nome)
+
+                            df_geo = organizar_estados(dados_geo)
+
+                        if not df_geo.empty:
+
+                            # Gráfico geográfico por estado
+                            grafico_geo = px.bar(
+                                df_geo,
+                                x="Estado",
+                                y="Frequência",
+                                title="Frequência do nome por estado",
+                                labels={
+                                    "Estado": "Estado",
+                                    "Frequência": "Quantidade de registros"
+                                },
+                                text_auto=True
+                            )
+
+                            grafico_geo.update_layout(
+                                xaxis_tickangle=-45
+                            )
+
+                            st.plotly_chart(
+                                grafico_geo,
+                                use_container_width=True
+                            )
+
+                            # Tabela de estados
+                            st.subheader("Tabela de frequência por estado")
+
+                            st.dataframe(
+                                df_geo,
+                                use_container_width=True,
+                                hide_index=True
+                            )
+
+                        else:
+
+                            st.info(
+                                "A API não retornou dados de frequência por estado."
+                            )
+
+                    except requests.exceptions.RequestException:
+
+                        st.error(
+                            "Não foi possível consultar os dados geográficos."
                         )
-                    )
 
-            else:
+            except requests.exceptions.Timeout:
 
-                st.error("Erro ao consultar o clima!")
+                st.error("A conexão com o IBGE demorou demais.")
 
-                st.write("Código:", resposta.status_code)
+            except requests.exceptions.ConnectionError:
 
-                st.write(
-                    resposta.json().get(
-                        "message",
-                        "Erro desconhecido"
-                    )
+                st.error("Não foi possível conectar à API do IBGE.")
+
+            except requests.exceptions.HTTPError:
+
+                st.error("A API do IBGE retornou um erro.")
+
+            except (ValueError, KeyError, TypeError):
+
+                st.error(
+                    "Não foi possível interpretar os dados recebidos do IBGE."
                 )
 
-        except requests.exceptions.RequestException as erro:
+            except Exception as erro:
 
-            st.error(f"Erro de conexão: {erro}")
-
-    else:
-
-        st.warning("Digite o nome de uma cidade.")
+                st.error(f"Ocorreu um erro inesperado: {erro}")
 
 
-# BOTÃO PARA LIMPAR HISTÓRICO
-st.divider()
+# ==========================================
+# 12. ABA DE COMPARAÇÃO
+# ==========================================
 
-if st.session_state.historico:
+with aba2:
 
-    st.subheader("🗑️ Gerenciar histórico")
+    st.header("Comparação de nomes")
 
-    if st.button("Limpar histórico"):
-        st.session_state.historico = []
-        st.rerun()
+    st.write(
+        "Compare a frequência histórica de dois nomes brasileiros."
+    )
+
+    col1, col2 = st.columns(2)
+
+    with col1:
+
+        nome1 = st.text_input(
+            "Primeiro nome:",
+            placeholder="Exemplo: Maria"
+        )
+
+    with col2:
+
+        nome2 = st.text_input(
+            "Segundo nome:",
+            placeholder="Exemplo: Ana"
+        )
+
+    if st.button(
+        "Comparar nomes",
+        type="primary"
+    ):
+
+        if not nome1.strip() or not nome2.strip():
+
+            st.warning("Preencha os dois campos.")
+
+        elif nome1.strip().casefold() == nome2.strip().casefold():
+
+            st.warning("Digite dois nomes diferentes.")
+
+        else:
+
+            try:
+
+                with st.spinner("Comparando os nomes..."):
+
+                    df_comparacao = comparar_nomes(
+                        nome1.strip(),
+                        nome2.strip()
+                    )
+
+                if df_comparacao.empty:
+
+                    st.warning(
+                        "Não foram encontrados registros para os dois nomes."
+                    )
+
+                else:
+
+                    st.success("Comparação realizada com sucesso!")
+
+                    # Exibir resultados
+                    st.dataframe(
+                        df_comparacao,
+                        use_container_width=True,
+                        hide_index=True
+                    )
+
+                    # Gráfico comparativo
+                    grafico_comparacao = px.bar(
+                        df_comparacao,
+                        x="Nome",
+                        y="Frequência",
+                        color="Nome",
+                        title="Comparação da frequência dos nomes",
+                        text_auto=True
+                    )
+
+                    st.plotly_chart(
+                        grafico_comparacao,
+                        use_container_width=True
+                    )
+
+                    # Identificar o nome mais frequente
+                    vencedor = df_comparacao.loc[
+                        df_comparacao["Frequência"].idxmax()
+                    ]
+
+                    st.info(
+                        f"O nome {vencedor['Nome']} possui "
+                        f"a maior frequência acumulada entre os dois."
+                    )
+
+            except requests.exceptions.Timeout:
+
+                st.error("A consulta demorou demais.")
+
+            except requests.exceptions.ConnectionError:
+
+                st.error("Não foi possível conectar ao IBGE.")
+
+            except requests.exceptions.RequestException:
+
+                st.error("Ocorreu um erro na consulta à API.")
+
+            except Exception as erro:
+
+                st.error(f"Erro inesperado: {erro}")
 
 
-# RODAPÉ
+# ==========================================
+# 13. RODAPÉ
+# ==========================================
+
 st.divider()
 
 st.caption(
-    "ClimaNow | Dados meteorológicos fornecidos pela OpenWeather"
+    "Desenvolvido em Python e Streamlit | "
+    "Dados obtidos por meio da API oficial do IBGE."
+)
+
+st.caption(
+    "Projeto acadêmico — Análise da Popularidade de Nomes no Brasil."
 )
